@@ -52,11 +52,14 @@ class MilvusVectorStore:
         )
         self._ensure_collection()
 
-    def upsert_document(self, document_id: str, chunks: list[dict]) -> None:
+    def upsert_document(self, document_id: str, chunks: list[dict], status_callback=None) -> None:
         """写入文档切片到 Milvus。"""
         self._ensure_collection()
         if not chunks:
             return
+
+        if status_callback is not None:
+            status_callback("embedding", "running", f"正在为 {len(chunks)} 个 chunk 生成向量。")
 
         self._client.delete(
             collection_name=self.settings.milvus_collection,
@@ -64,6 +67,9 @@ class MilvusVectorStore:
         )
 
         embeddings = self.embedder.encode_documents([chunk["content"] for chunk in chunks])
+        if status_callback is not None:
+            status_callback("embedding", "completed", f"已完成 {len(embeddings)} 个 chunk 的向量化。")
+
         rows = []
         for chunk, embedding in zip(chunks, embeddings):
             rows.append(
@@ -81,8 +87,22 @@ class MilvusVectorStore:
                 }
             )
 
+        if status_callback is not None:
+            status_callback(
+                "vector_upserting",
+                "running",
+                f"正在写入 {len(rows)} 条记录到集合 {self.settings.milvus_collection}。",
+            )
+
         self._client.insert(self.settings.milvus_collection, rows)
         self._client.flush(self.settings.milvus_collection)
+
+        if status_callback is not None:
+            status_callback(
+                "vector_upserting",
+                "completed",
+                f"Milvus 入库完成，已刷新集合 {self.settings.milvus_collection}。",
+            )
 
     def search(self, document_id: str, question: str, top_k: int) -> list[dict]:
         """执行 Milvus 向量检索，并用关键词召回补稳候选。"""

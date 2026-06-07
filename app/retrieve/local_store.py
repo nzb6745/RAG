@@ -31,12 +31,20 @@ class LocalVectorStore:
             "fallback_reason": fallback_reason,
         }
 
-    def upsert_document(self, document_id: str, chunks: list[dict]) -> None:
+    def upsert_document(self, document_id: str, chunks: list[dict], status_callback=None) -> None:
         """写入或覆盖文档索引。"""
+        if status_callback is not None:
+            status_callback("embedding", "running", "当前使用本地索引后端，无需真实向量化，准备写入索引。")
+            status_callback("embedding", "completed", "本地索引后端已跳过真实向量化步骤。")
+            status_callback("vector_upserting", "running", "正在写入本地索引文件。")
+
         data = self._load_index()
         data[document_id] = chunks
         self.index_path.parent.mkdir(parents=True, exist_ok=True)
         self.index_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        if status_callback is not None:
+            status_callback("vector_upserting", "completed", "本地索引写入完成。")
 
     def search(self, document_id: str, question: str, top_k: int) -> list[dict]:
         """按词项重合度进行检索。"""

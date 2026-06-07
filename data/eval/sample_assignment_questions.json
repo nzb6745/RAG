@@ -1,9 +1,9 @@
 [
   {
-    "question_id": "q1_period",
-    "question": "中信证券股份有限公司这份报表对应什么期间？",
-    "expected_answer_hint": "2025年1月1日至6月30日止期间",
-    "expected_page_no": 3,
+    "question_id": "q1_cashflow_basis",
+    "question": "这些金融工具产生的现金流，是按什么时间维度分析的？",
+    "expected_answer_hint": "按到期日分析",
+    "expected_page_no": 5,
     "expected_refusal": false,
     "is_table_question": false
   },

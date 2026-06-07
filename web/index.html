@@ -13,6 +13,10 @@
       --accent: #b6542d;
       --line: rgba(31, 42, 46, 0.12);
       --shadow: 0 24px 60px rgba(48, 40, 28, 0.12);
+      --pending: #8b8f8c;
+      --running: #b6542d;
+      --completed: #2f7d4a;
+      --failed: #b3261e;
     }
 
     * {
@@ -139,6 +143,65 @@
       margin-top: 12px;
       color: var(--muted);
       min-height: 24px;
+      line-height: 1.6;
+    }
+
+    .steps {
+      margin-top: 14px;
+      display: grid;
+      gap: 10px;
+    }
+
+    .step {
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 12px 14px;
+      background: rgba(255, 255, 255, 0.62);
+    }
+
+    .stepHeader {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 6px;
+    }
+
+    .stepTitle {
+      font-weight: 600;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 72px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      color: #fff;
+    }
+
+    .badge.pending {
+      background: var(--pending);
+    }
+
+    .badge.running {
+      background: var(--running);
+    }
+
+    .badge.completed {
+      background: var(--completed);
+    }
+
+    .badge.failed {
+      background: var(--failed);
+    }
+
+    .stepMessage {
+      font-size: 14px;
+      color: var(--muted);
+      line-height: 1.6;
     }
   </style>
 </head>
@@ -146,7 +209,7 @@
   <div class="container">
     <section class="hero">
       <h1>RAG_B</h1>
-      <p>这个版本先聚焦单文档 PDF 问答最小闭环：上传、解析、切片、检索、回答、自检。页面会展示引用页码与证据片段，便于演示与排查。</p>
+      <p>当前页面用于演示单文档 PDF RAG 的最小闭环：上传、解析、切片、入库、问答。上传阶段会实时展示各节点状态，方便演示和排查。</p>
     </section>
 
     <section class="grid">
@@ -154,17 +217,18 @@
         <h2>1. 上传文档</h2>
         <label for="pdfFile">选择 PDF</label>
         <input id="pdfFile" type="file" accept=".pdf">
-        <button id="uploadButton" type="button">上传并建立索引</button>
+        <button id="uploadButton" type="button">上传并开始处理</button>
         <div id="uploadStatus" class="status"></div>
+        <div id="uploadSteps" class="steps"></div>
         <div id="uploadResult" class="result muted"></div>
       </div>
 
       <div class="panel">
         <h2>2. 文档问答</h2>
         <label for="documentId">文档 ID</label>
-        <input id="documentId" type="text" placeholder="上传成功后会自动填入">
+        <input id="documentId" type="text" placeholder="上传完成后会自动填入">
         <label for="question" style="margin-top: 14px;">问题</label>
-        <textarea id="question" placeholder="例如：这份文档主要介绍了什么？"></textarea>
+        <textarea id="question" placeholder="例如：这些金融工具产生的现金流，是按什么时间维度分析的？"></textarea>
         <button id="askButton" type="button">开始提问</button>
         <div id="queryStatus" class="status"></div>
         <div id="answer" class="result"></div>
@@ -177,11 +241,105 @@
     const uploadButton = document.getElementById("uploadButton");
     const askButton = document.getElementById("askButton");
     const uploadStatus = document.getElementById("uploadStatus");
+    const uploadSteps = document.getElementById("uploadSteps");
     const uploadResult = document.getElementById("uploadResult");
     const queryStatus = document.getElementById("queryStatus");
     const answer = document.getElementById("answer");
     const citations = document.getElementById("citations");
     const documentIdInput = document.getElementById("documentId");
+
+    let uploadPollTimer = null;
+
+    function stopUploadPolling() {
+      if (uploadPollTimer) {
+        clearTimeout(uploadPollTimer);
+        uploadPollTimer = null;
+      }
+    }
+
+    function stepStatusLabel(status) {
+      const mapping = {
+        pending: "待完成",
+        running: "进行中",
+        completed: "已完成",
+        failed: "失败"
+      };
+      return mapping[status] || status;
+    }
+
+    function renderSteps(steps) {
+      uploadSteps.innerHTML = "";
+      steps.forEach((step) => {
+        const card = document.createElement("div");
+        card.className = "step";
+
+        const header = document.createElement("div");
+        header.className = "stepHeader";
+
+        const title = document.createElement("div");
+        title.className = "stepTitle";
+        title.textContent = step.label;
+
+        const badge = document.createElement("div");
+        badge.className = `badge ${step.status}`;
+        badge.textContent = stepStatusLabel(step.status);
+
+        header.appendChild(title);
+        header.appendChild(badge);
+
+        const message = document.createElement("div");
+        message.className = "stepMessage";
+        message.textContent = step.message || "等待执行";
+
+        card.appendChild(header);
+        card.appendChild(message);
+        uploadSteps.appendChild(card);
+      });
+    }
+
+    async function pollUploadStatus(taskId) {
+      try {
+        const response = await fetch(`/api/import/status/${taskId}`);
+        const task = await response.json();
+        if (!response.ok) {
+          throw new Error(task.detail || "状态查询失败");
+        }
+
+        renderSteps(task.steps || []);
+        uploadStatus.textContent = `任务状态：${task.status}，当前节点：${task.current_step}`;
+
+        if (task.status === "completed") {
+          stopUploadPolling();
+          documentIdInput.value = task.document_id;
+          uploadStatus.textContent = "文档处理完成，可以开始提问。";
+          uploadResult.textContent = JSON.stringify(task.result, null, 2);
+          return;
+        }
+
+        if (task.status === "failed") {
+          stopUploadPolling();
+          uploadStatus.textContent = `文档处理失败：${task.error_message || "未知错误"}`;
+          uploadResult.textContent = JSON.stringify(task, null, 2);
+          return;
+        }
+
+        uploadResult.textContent = JSON.stringify(
+          {
+            task_id: task.task_id,
+            document_id: task.document_id,
+            status: task.status,
+            current_step: task.current_step
+          },
+          null,
+          2
+        );
+
+        uploadPollTimer = setTimeout(() => pollUploadStatus(taskId), 1200);
+      } catch (error) {
+        stopUploadPolling();
+        uploadStatus.textContent = `状态轮询失败：${error.message}`;
+      }
+    }
 
     uploadButton.addEventListener("click", async () => {
       const fileInput = document.getElementById("pdfFile");
@@ -191,8 +349,11 @@
         return;
       }
 
-      uploadStatus.textContent = "正在上传并解析文档...";
+      stopUploadPolling();
+      uploadStatus.textContent = "正在上传文件并创建后台任务...";
+      uploadSteps.innerHTML = "";
       uploadResult.textContent = "";
+      documentIdInput.value = "";
 
       const formData = new FormData();
       formData.append("file", file);
@@ -208,8 +369,9 @@
         }
 
         documentIdInput.value = result.document_id;
-        uploadStatus.textContent = "文档处理完成。";
+        uploadStatus.textContent = `后台任务已创建，task_id=${result.task_id}`;
         uploadResult.textContent = JSON.stringify(result, null, 2);
+        pollUploadStatus(result.task_id);
       } catch (error) {
         uploadStatus.textContent = `上传失败：${error.message}`;
       }

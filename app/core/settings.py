@@ -32,6 +32,10 @@ class Settings:
     mineru_vlm_model_dir: str
     bge_m3_path: str
     bge_reranker_path: str
+    openai_api_key: str
+    openai_api_base: str
+    llm_default_model: str
+    llm_timeout_seconds: float
 
 
 def _to_bool(value: str, default: bool) -> bool:
@@ -63,4 +67,8 @@ def get_settings() -> Settings:
         mineru_vlm_model_dir=os.getenv("RAG_B_MINERU_VLM_MODEL_DIR", ""),
         bge_m3_path=os.getenv("RAG_B_BGE_M3_PATH", ""),
         bge_reranker_path=os.getenv("RAG_B_BGE_RERANKER_PATH", ""),
+        openai_api_key=os.getenv("OPENAI_API_KEY", ""),
+        openai_api_base=os.getenv("OPENAI_API_BASE", ""),
+        llm_default_model=os.getenv("LLM_DEFAULT_MODEL", "qwen-flash"),
+        llm_timeout_seconds=float(os.getenv("LLM_TIMEOUT_SECONDS", "60")),
     )
