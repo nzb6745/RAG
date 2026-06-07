@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+﻿from pydantic import BaseModel, Field
 
 
 class Citation(BaseModel):
@@ -10,6 +10,8 @@ class Citation(BaseModel):
     source_file: str
     quote: str
     is_table: bool = False
+    block_type: str = ""
+    is_primary: bool = False
 
 
 class QueryRequest(BaseModel):
@@ -27,6 +29,7 @@ class QueryResponse(BaseModel):
     question: str
     answer: str
     citations: list[Citation]
+    primary_citation: Citation | None = None
     confidence: float
     needs_human_check: bool
     refusal_reason: str | None = None

@@ -3,7 +3,7 @@ from dataclasses import asdict, dataclass, field
 
 @dataclass
 class ParsedBlock:
-    """结构化解析块。"""
+    """Structured parsed block."""
 
     block_id: str
     page_no: int
@@ -12,11 +12,15 @@ class ParsedBlock:
     section_title: str
     is_table: bool = False
     rows: list[str] = field(default_factory=list)
+    table_title: str = ""
+    table_headers: list[str] = field(default_factory=list)
+    table_rows_structured: list[dict] = field(default_factory=list)
+    table_meta: dict = field(default_factory=dict)
 
 
 @dataclass
 class ParsedPage:
-    """单页解析结果。"""
+    """Parsed result for a single page."""
 
     page_no: int
     text: str
@@ -25,7 +29,7 @@ class ParsedPage:
 
 @dataclass
 class ParsedDocument:
-    """文档解析结果。"""
+    """Parsed result for a document."""
 
     document_id: str
     source_file: str
@@ -36,7 +40,6 @@ class ParsedDocument:
     parse_metadata: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
-        """转换为可序列化字典。"""
         return {
             "document_id": self.document_id,
             "source_file": self.source_file,

@@ -141,6 +141,8 @@ class MilvusVectorStore:
         )
         question_tokens = self._tokenize(question)
         question_looks_like_table = any(keyword in question for keyword in ["表", "合计", "金额", "数值", "余额", "多少"])
+        question_looks_like_amount = self._question_looks_like_amount_request(question)
+        target_entity = self._extract_query_entity(question)
         page_anchor = self._extract_page_anchor(question)
 
         hits = []
@@ -160,12 +162,36 @@ class MilvusVectorStore:
             numeric_bonus = 0.18 if question_looks_like_table and has_numeric_value else 0.0
             numeric_penalty = -0.12 if question_looks_like_table and not has_numeric_value else 0.0
             table_bonus = 0.1 if question_looks_like_table and bool(row.get("is_table", False)) else 0.0
+            text_row_bonus = 0.5 if row.get("block_type") == "text_row" or "[type=text_row]" in content else 0.0
+            entity_bonus = 0.0
+            entity_penalty = 0.0
+            if target_entity and target_entity in content:
+                entity_bonus += 1.8
+            elif target_entity and question_looks_like_amount:
+                entity_penalty -= 0.8
+
+            numeric_token_count = self._count_numeric_tokens(content)
+            sparse_amount_penalty = 0.0
+            if target_entity and target_entity in content and question_looks_like_amount and numeric_token_count < 3:
+                sparse_amount_penalty -= 1.0
             page_bonus = 0.0
             if page_anchor and self._content_matches_page_anchor(content, page_anchor):
                 page_bonus += 2.2
             if page_anchor and self._looks_like_title_question(question) and self._looks_like_title_content(content):
                 page_bonus += 0.5
-            score = round(density + substring_bonus + numeric_bonus + numeric_penalty + table_bonus + page_bonus, 4)
+            score = round(
+                density
+                + substring_bonus
+                + numeric_bonus
+                + numeric_penalty
+                + table_bonus
+                + text_row_bonus
+                + entity_bonus
+                + entity_penalty
+                + sparse_amount_penalty
+                + page_bonus,
+                4,
+            )
             hits.append(self._build_hit(row, score, "keyword"))
 
         hits.sort(key=lambda item: item["score"], reverse=True)
@@ -276,3 +302,23 @@ class MilvusVectorStore:
 
     def _looks_like_title_content(self, content: str) -> bool:
         return bool(re.search(r"(^|\n)\d+\s*[^\d\s][^\n|]{1,20}", content))
+
+    def _question_looks_like_amount_request(self, question: str) -> bool:
+        keywords = ["账面价值", "本期增加", "本期减少", "本年增加", "本年减少", "金额", "余额", "多少"]
+        return any(keyword in question for keyword in keywords)
+
+    def _extract_query_entity(self, question: str) -> str:
+        normalized = re.sub(r"\s+", " ", question).strip()
+        for marker in [" 把这个企业", " 把这个公司", "把这个企业", "把这个公司"]:
+            if marker in normalized:
+                entity = normalized.split(marker, 1)[0].strip(" ，,。?")
+                if len(entity) >= 2:
+                    return entity
+        if "的" in normalized:
+            entity = normalized.split("的", 1)[0].strip(" ，,。?")
+            if len(entity) >= 2 and not entity.startswith("第"):
+                return entity
+        return ""
+
+    def _count_numeric_tokens(self, content: str) -> int:
+        return len(re.findall(r"\(?-?\d[\d,]*(?:\.\d+)?\)?", content))

@@ -7,10 +7,11 @@
   <style>
     :root {
       --bg: #f4efe6;
-      --panel: rgba(255, 252, 246, 0.92);
+      --panel: rgba(255, 252, 246, 0.94);
       --ink: #1f2a2e;
       --muted: #6d716e;
       --accent: #b6542d;
+      --accent-soft: rgba(182, 84, 45, 0.1);
       --line: rgba(31, 42, 46, 0.12);
       --shadow: 0 24px 60px rgba(48, 40, 28, 0.12);
       --pending: #8b8f8c;
@@ -36,7 +37,7 @@
     }
 
     .container {
-      max-width: 1080px;
+      max-width: 1120px;
       margin: 0 auto;
     }
 
@@ -53,14 +54,14 @@
     .hero p {
       margin: 0;
       color: var(--muted);
-      max-width: 720px;
+      max-width: 760px;
       line-height: 1.7;
     }
 
     .grid {
       display: grid;
       gap: 20px;
-      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
     }
 
     .panel {
@@ -73,7 +74,7 @@
     }
 
     .panel h2 {
-      margin-top: 0;
+      margin: 0 0 14px;
       font-size: 22px;
     }
 
@@ -91,7 +92,7 @@
       border-radius: 14px;
       padding: 12px 14px;
       font: inherit;
-      background: rgba(255, 255, 255, 0.76);
+      background: rgba(255, 255, 255, 0.78);
     }
 
     textarea {
@@ -116,6 +117,13 @@
       opacity: 0.94;
     }
 
+    .status {
+      margin-top: 12px;
+      color: var(--muted);
+      min-height: 24px;
+      line-height: 1.6;
+    }
+
     .result {
       white-space: pre-wrap;
       line-height: 1.75;
@@ -126,48 +134,37 @@
       color: var(--muted);
     }
 
+    .steps,
     .citations {
       margin-top: 14px;
       display: grid;
       gap: 12px;
     }
 
-    .citation {
+    .step,
+    .citation,
+    .primaryEvidence {
       border: 1px solid var(--line);
       border-radius: 16px;
       padding: 14px;
-      background: rgba(255, 255, 255, 0.62);
+      background: rgba(255, 255, 255, 0.64);
     }
 
-    .status {
-      margin-top: 12px;
-      color: var(--muted);
-      min-height: 24px;
-      line-height: 1.6;
+    .primaryEvidence {
+      background: linear-gradient(135deg, rgba(182, 84, 45, 0.12), rgba(255, 255, 255, 0.84));
     }
 
-    .steps {
-      margin-top: 14px;
-      display: grid;
-      gap: 10px;
-    }
-
-    .step {
-      border: 1px solid var(--line);
-      border-radius: 16px;
-      padding: 12px 14px;
-      background: rgba(255, 255, 255, 0.62);
-    }
-
-    .stepHeader {
+    .stepHeader,
+    .citationHeader {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      margin-bottom: 6px;
+      margin-bottom: 8px;
     }
 
-    .stepTitle {
+    .stepTitle,
+    .citationTitle {
       font-weight: 600;
     }
 
@@ -198,10 +195,32 @@
       background: var(--failed);
     }
 
-    .stepMessage {
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 12px;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .stepMessage,
+    .citationMeta {
       font-size: 14px;
       color: var(--muted);
       line-height: 1.6;
+    }
+
+    .citationQuote {
+      white-space: pre-wrap;
+      line-height: 1.7;
+    }
+
+    .sectionLabel {
+      margin-top: 14px;
+      margin-bottom: 8px;
+      font-weight: 600;
     }
   </style>
 </head>
@@ -209,7 +228,7 @@
   <div class="container">
     <section class="hero">
       <h1>RAG_B</h1>
-      <p>当前页面用于演示单文档 PDF RAG 的最小闭环：上传、解析、切片、入库、问答。上传阶段会实时展示各节点状态，方便演示和排查。</p>
+      <p>当前页面用于演示单文档 PDF RAG 的最小闭环：上传、解析、切分、入库、问答。上传阶段会实时展示各节点状态；问答阶段会把最自解释的主证据单独展示出来，方便核对答案依据。</p>
     </section>
 
     <section class="grid">
@@ -232,6 +251,7 @@
         <button id="askButton" type="button">开始提问</button>
         <div id="queryStatus" class="status"></div>
         <div id="answer" class="result"></div>
+        <div id="primaryEvidenceSection"></div>
         <div id="citations" class="citations"></div>
       </div>
     </section>
@@ -246,6 +266,7 @@
     const queryStatus = document.getElementById("queryStatus");
     const answer = document.getElementById("answer");
     const citations = document.getElementById("citations");
+    const primaryEvidenceSection = document.getElementById("primaryEvidenceSection");
     const documentIdInput = document.getElementById("documentId");
 
     let uploadPollTimer = null;
@@ -265,6 +286,25 @@
         failed: "失败"
       };
       return mapping[status] || status;
+    }
+
+    function blockTypeLabel(blockType, isTable) {
+      if (blockType === "text_row") {
+        return "自解释行";
+      }
+      if (blockType === "table_row") {
+        return "表格行";
+      }
+      if (blockType === "table_group") {
+        return "表格小组";
+      }
+      if (blockType === "table_summary") {
+        return "表格摘要";
+      }
+      if (isTable) {
+        return "表格";
+      }
+      return blockType || "文本";
     }
 
     function renderSteps(steps) {
@@ -295,6 +335,78 @@
         card.appendChild(message);
         uploadSteps.appendChild(card);
       });
+    }
+
+    function buildCitationCard(item, title) {
+      const card = document.createElement("div");
+      card.className = title === "主证据" ? "primaryEvidence" : "citation";
+
+      const header = document.createElement("div");
+      header.className = "citationHeader";
+
+      const heading = document.createElement("div");
+      heading.className = "citationTitle";
+      heading.textContent = title;
+
+      const pill = document.createElement("div");
+      pill.className = "pill";
+      pill.textContent = blockTypeLabel(item.block_type, item.is_table);
+
+      header.appendChild(heading);
+      header.appendChild(pill);
+
+      const meta = document.createElement("div");
+      meta.className = "citationMeta";
+      meta.textContent = `页码：${item.page_no}  分数：${Number(item.score || 0).toFixed(4)}`;
+
+      const quote = document.createElement("div");
+      quote.className = "citationQuote";
+      quote.textContent = item.quote;
+
+      card.appendChild(header);
+      card.appendChild(meta);
+      card.appendChild(quote);
+      return card;
+    }
+
+    function renderEvidence(result) {
+      citations.innerHTML = "";
+      primaryEvidenceSection.innerHTML = "";
+
+      const primary = result.primary_citation;
+      const allCitations = Array.isArray(result.citations) ? result.citations : [];
+
+      if (primary) {
+        const label = document.createElement("div");
+        label.className = "sectionLabel";
+        label.textContent = "主证据";
+        primaryEvidenceSection.appendChild(label);
+        primaryEvidenceSection.appendChild(buildCitationCard(primary, "主证据"));
+      }
+
+      const secondary = allCitations.filter((item, index) => {
+        if (!primary) {
+          return true;
+        }
+        if (item.chunk_id === primary.chunk_id) {
+          return false;
+        }
+        if (!item.chunk_id && index === 0 && item.quote === primary.quote) {
+          return false;
+        }
+        return true;
+      });
+
+      if (secondary.length > 0) {
+        const label = document.createElement("div");
+        label.className = "sectionLabel";
+        label.textContent = "补充证据";
+        citations.appendChild(label);
+
+        secondary.forEach((item, index) => {
+          citations.appendChild(buildCitationCard(item, `补充证据 ${index + 1}`));
+        });
+      }
     }
 
     async function pollUploadStatus(taskId) {
@@ -393,6 +505,7 @@
       queryStatus.textContent = "正在检索并生成回答...";
       answer.textContent = "";
       citations.innerHTML = "";
+      primaryEvidenceSection.innerHTML = "";
 
       try {
         const response = await fetch("/api/query/ask", {
@@ -412,12 +525,7 @@
 
         queryStatus.textContent = `完成，置信度：${result.confidence}`;
         answer.textContent = `${result.answer}\n\n需要人工复核：${result.needs_human_check ? "是" : "否"}${result.refusal_reason ? `\n拒答原因：${result.refusal_reason}` : ""}`;
-        result.citations.forEach((item) => {
-          const div = document.createElement("div");
-          div.className = "citation";
-          div.textContent = `页码：${item.page_no}\n分数：${item.score}\n片段：${item.quote}`;
-          citations.appendChild(div);
-        });
+        renderEvidence(result);
       } catch (error) {
         queryStatus.textContent = `查询失败：${error.message}`;
       }

@@ -18,7 +18,7 @@ class AnswerGenerator:
         self._llm_client = value
 
     def generate(self, question: str, citations: list[dict], guardrail: dict) -> dict:
-        """基于检索证据与自检结果生成最终答案。"""
+        """基于最终证据集和 guardrail 结果生成答案。"""
         prompt = self._build_prompt(question, citations, guardrail)
         answer = self.llm_client.generate(prompt)
         return {
@@ -37,6 +37,7 @@ class AnswerGenerator:
                     [
                         f"[证据{index}]",
                         f"页码: {citation.get('page_no', 0)}",
+                        f"块类型: {citation.get('block_type', '') or 'unknown'}",
                         f"是否表格: {'是' if citation.get('is_table') else '否'}",
                         f"检索分数: {citation.get('score', 0.0)}",
                         f"内容: {citation.get('content', '').strip()}",
@@ -48,7 +49,7 @@ class AnswerGenerator:
         refusal_instruction = (
             f"guardrail 建议拒答，原因是：{refusal_reason}。你必须明确拒答，不能臆测答案。"
             if refusal_reason
-            else "guardrail 未触发拒答。你只能基于证据回答，不能补充证据外信息。"
+            else "guardrail 未触发拒答。你只能基于证据回答，不能补充证据之外的信息。"
         )
 
         return "\n".join(
@@ -58,7 +59,7 @@ class AnswerGenerator:
                 "回答规则：",
                 "1. 只能使用证据中的信息，禁止脑补。",
                 "2. 如果证据不足或 guardrail 要求拒答，必须明确拒答。",
-                "3. 如果可以回答，请给出简洁直接的中文答案。",
+                "3. 如果可以回答，请给出简洁、直接的中文答案。",
                 "4. 如果答案主要来自表格，可以在答案中说明“依据表格内容”。",
                 "5. 不要输出思维过程，不要输出 JSON，不要编造页码或金额。",
                 "",

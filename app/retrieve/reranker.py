@@ -13,6 +13,8 @@ class SimpleReranker:
         """对检索候选做二次排序，突出表格命中和关键词重合。"""
         question_tokens = self._tokenize(question)
         question_looks_like_table = any(keyword in question for keyword in ["表", "合计", "金额", "数值", "余额", "多少"])
+        question_looks_like_amount = self._question_looks_like_amount_request(question)
+        target_entity = self._extract_query_entity(question)
         rescored: list[dict] = []
 
         for hit in hits:
@@ -23,10 +25,27 @@ class SimpleReranker:
             table_bonus = 0.12 if question_looks_like_table and bool(hit.get("is_table")) else 0.0
             numeric_bonus = 0.16 if question_looks_like_table and bool(re.search(r"\d", content)) else 0.0
             numeric_penalty = -0.1 if question_looks_like_table and not re.search(r"\d", content) else 0.0
+            text_row_bonus = 0.45 if hit.get("block_type") == "text_row" or "[type=text_row]" in content else 0.0
+            entity_bonus = 1.2 if target_entity and target_entity in content else 0.0
+            entity_penalty = -0.8 if target_entity and question_looks_like_amount and target_entity not in content else 0.0
+            sparse_amount_penalty = 0.0
+            if target_entity and target_entity in content and question_looks_like_amount and self._count_numeric_tokens(content) < 3:
+                sparse_amount_penalty = -0.9
             rescored.append(
                 {
                     **hit,
-                    "score": round(score + overlap_bonus + table_bonus + numeric_bonus + numeric_penalty, 4),
+                    "score": round(
+                        score
+                        + overlap_bonus
+                        + table_bonus
+                        + numeric_bonus
+                        + numeric_penalty
+                        + text_row_bonus
+                        + entity_bonus
+                        + entity_penalty
+                        + sparse_amount_penalty,
+                        4,
+                    ),
                 }
             )
 
@@ -38,6 +57,26 @@ class SimpleReranker:
         words = re.findall(r"[a-z0-9_]+", lowered)
         cjk_chars = [char for char in lowered if "\u4e00" <= char <= "\u9fff"]
         return words + cjk_chars
+
+    def _question_looks_like_amount_request(self, question: str) -> bool:
+        keywords = ["账面价值", "本期增加", "本期减少", "本年增加", "本年减少", "金额", "余额", "多少"]
+        return any(keyword in question for keyword in keywords)
+
+    def _extract_query_entity(self, question: str) -> str:
+        normalized = re.sub(r"\s+", " ", question).strip()
+        for marker in [" 把这个企业", " 把这个公司", "把这个企业", "把这个公司"]:
+            if marker in normalized:
+                entity = normalized.split(marker, 1)[0].strip(" ，,。?")
+                if len(entity) >= 2:
+                    return entity
+        if "的" in normalized:
+            entity = normalized.split("的", 1)[0].strip(" ，,。?")
+            if len(entity) >= 2 and not entity.startswith("第"):
+                return entity
+        return ""
+
+    def _count_numeric_tokens(self, content: str) -> int:
+        return len(re.findall(r"\(?-?\d[\d,]*(?:\.\d+)?\)?", content))
 
 
 class BgeReranker:
@@ -73,11 +112,27 @@ class BgeReranker:
             scores = [scores]
 
         rescored = []
+        target_entity = self._extract_query_entity(question)
+        question_looks_like_amount = self._question_looks_like_amount_request(question)
         for hit, rerank_score in zip(hits, scores):
             base_score = float(hit.get("score", 0.0))
             rerank_bonus = max(0.0, float(rerank_score)) / 10.0
             lexical_bonus = self._lexical_focus_bonus(question, hit.get("content", ""))
-            normalized_score = round(base_score + rerank_bonus + lexical_bonus, 4)
+            entity_bonus = 1.2 if target_entity and target_entity in hit.get("content", "") else 0.0
+            entity_penalty = -0.9 if target_entity and question_looks_like_amount and target_entity not in hit.get("content", "") else 0.0
+            text_row_bonus = 0.55 if hit.get("block_type") == "text_row" or "[type=text_row]" in hit.get("content", "") else 0.0
+            sparse_amount_penalty = 0.0
+            if (
+                target_entity
+                and target_entity in hit.get("content", "")
+                and question_looks_like_amount
+                and self._count_numeric_tokens(hit.get("content", "")) < 3
+            ):
+                sparse_amount_penalty = -1.0
+            normalized_score = round(
+                base_score + rerank_bonus + lexical_bonus + entity_bonus + entity_penalty + text_row_bonus + sparse_amount_penalty,
+                4,
+            )
             rescored.append({**hit, "score": normalized_score, "rerank_score": float(rerank_score)})
 
         rescored.sort(key=lambda item: item["score"], reverse=True)
@@ -121,6 +176,26 @@ class BgeReranker:
             if term and term not in unique_terms:
                 unique_terms.append(term)
         return unique_terms
+
+    def _question_looks_like_amount_request(self, question: str) -> bool:
+        keywords = ["账面价值", "本期增加", "本期减少", "本年增加", "本年减少", "金额", "余额", "多少"]
+        return any(keyword in question for keyword in keywords)
+
+    def _extract_query_entity(self, question: str) -> str:
+        normalized = re.sub(r"\s+", " ", question).strip()
+        for marker in [" 把这个企业", " 把这个公司", "把这个企业", "把这个公司"]:
+            if marker in normalized:
+                entity = normalized.split(marker, 1)[0].strip(" ，,。?")
+                if len(entity) >= 2:
+                    return entity
+        if "的" in normalized:
+            entity = normalized.split("的", 1)[0].strip(" ，,。?")
+            if len(entity) >= 2 and not entity.startswith("第"):
+                return entity
+        return ""
+
+    def _count_numeric_tokens(self, content: str) -> int:
+        return len(re.findall(r"\(?-?\d[\d,]*(?:\.\d+)?\)?", content))
 
 
 @lru_cache(maxsize=1)

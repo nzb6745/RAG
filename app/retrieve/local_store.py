@@ -51,6 +51,8 @@ class LocalVectorStore:
         data = self._load_index()
         chunks = data.get(document_id, [])
         question_tokens = self._tokenize(question)
+        target_entity = self._extract_query_entity(question)
+        amount_question = self._question_looks_like_amount_request(question)
 
         scored: list[dict] = []
         for chunk in chunks:
@@ -59,6 +61,14 @@ class LocalVectorStore:
             score = self._score(question, question_tokens, content, content_tokens)
             if score <= 0:
                 continue
+            if target_entity and target_entity in content:
+                score += 1.5
+            elif target_entity and amount_question:
+                score -= 0.6
+            if ("[type=text_row]" in content or chunk.get("block_type") == "text_row") and target_entity and target_entity in content:
+                score += 0.5
+            if target_entity and target_entity in content and amount_question and self._count_numeric_tokens(content) < 3:
+                score -= 0.9
             if self._is_placeholder_chunk(content):
                 score *= 0.1
             scored.append({**chunk, "score": score})
@@ -94,3 +104,23 @@ class LocalVectorStore:
 
     def _is_placeholder_chunk(self, content: str) -> bool:
         return any(marker in content for marker in self.placeholder_markers)
+
+    def _question_looks_like_amount_request(self, question: str) -> bool:
+        keywords = ["账面价值", "本期增加", "本期减少", "本年增加", "本年减少", "金额", "余额", "多少"]
+        return any(keyword in question for keyword in keywords)
+
+    def _extract_query_entity(self, question: str) -> str:
+        normalized = re.sub(r"\s+", " ", question).strip()
+        for marker in [" 把这个企业", " 把这个公司", "把这个企业", "把这个公司"]:
+            if marker in normalized:
+                entity = normalized.split(marker, 1)[0].strip(" ，,。?")
+                if len(entity) >= 2:
+                    return entity
+        if "的" in normalized:
+            entity = normalized.split("的", 1)[0].strip(" ，,。?")
+            if len(entity) >= 2 and not entity.startswith("第"):
+                return entity
+        return ""
+
+    def _count_numeric_tokens(self, content: str) -> int:
+        return len(re.findall(r"\(?-?\d[\d,]*(?:\.\d+)?\)?", content))

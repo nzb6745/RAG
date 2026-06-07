@@ -1,4 +1,4 @@
-from app.ingest.chunker import Chunker
+﻿from app.ingest.chunker import Chunker
 from app.ingest.models import ParsedBlock, ParsedDocument, ParsedPage
 
 
@@ -9,25 +9,25 @@ def test_chunker_keeps_page_metadata(tmp_path):
         source_file="demo.pdf",
         pdf_type="text",
         parser_name="mineru",
-        markdown="# 第 1 页\n\n这是第一页内容。",
+        markdown="# Page 1\n\nThis is the first page.",
         pages=[
             ParsedPage(
                 page_no=1,
-                text="这是第一页内容。\n\n这里还有第二段。",
+                text="This is the first page.\n\nHere is another paragraph.",
                 blocks=[
                     ParsedBlock(
                         block_id="p1-b1",
                         page_no=1,
                         block_type="text",
-                        text="这是第一页内容。",
-                        section_title="第 1 页",
+                        text="This is the first page.",
+                        section_title="Page 1",
                     ),
                     ParsedBlock(
                         block_id="p1-b2",
                         page_no=1,
                         block_type="text",
-                        text="这里还有第二段。",
-                        section_title="第 1 页",
+                        text="Here is another paragraph.",
+                        section_title="Page 1",
                     ),
                 ],
             )
@@ -43,10 +43,10 @@ def test_chunker_keeps_page_metadata(tmp_path):
     assert "content" in chunks[0]
 
 
-def test_chunker_marks_markdown_table_blocks(tmp_path):
+def test_chunker_emits_three_table_layers(tmp_path):
     chunker = Chunker()
     parsed = ParsedDocument(
-        document_id="doc-table-markdown",
+        document_id="doc-table",
         source_file="table.pdf",
         pdf_type="text",
         parser_name="mineru",
@@ -54,23 +54,48 @@ def test_chunker_marks_markdown_table_blocks(tmp_path):
         pages=[
             ParsedPage(
                 page_no=1,
-                text="| 项目 | 数值 |\n| --- | --- |\n| 电压 | 220V |\n| 电流 | 10A |",
+                text="Item  Price  Stock\nApple  5 yuan  100\nBanana  3 yuan  200\nOrange  4 yuan  150",
             )
         ],
     )
 
     chunks = chunker.chunk_document(parsed, tmp_path)
+    layers = {chunk["table_layer"] for chunk in chunks if chunk.get("is_table")}
 
-    assert len(chunks) == 1
-    assert chunks[0]["is_table"] is True
-    assert chunks[0]["content"].startswith("表格内容：")
-    assert "项目 | 数值" in chunks[0]["content"]
+    assert "table_summary" in layers
+    assert "table_group" in layers
+    assert "table_row" in layers
 
 
-def test_chunker_marks_space_aligned_table_blocks(tmp_path):
+def test_table_row_chunk_is_self_explanatory(tmp_path):
     chunker = Chunker()
     parsed = ParsedDocument(
-        document_id="doc-table-space",
+        document_id="doc-row",
+        source_file="table.pdf",
+        pdf_type="text",
+        parser_name="mineru",
+        markdown="",
+        pages=[
+            ParsedPage(
+                page_no=44,
+                text="Name  Opening  Increase  Decrease  Closing\nSunrise Capital Holdings V Limited  4,047,689.40  5,364,712.83  750,200.50  8,662,201.73",
+            )
+        ],
+    )
+
+    chunks = chunker.chunk_document(parsed, tmp_path)
+    row_chunk = next(chunk for chunk in chunks if chunk.get("table_layer") == "table_row")
+
+    assert "[type=table_row]" in row_chunk["content"]
+    assert "Sunrise Capital Holdings V Limited" in row_chunk["content"]
+    assert "Increase：5,364,712.83" in row_chunk["content"]
+    assert row_chunk["row_entity_name"] == "Sunrise Capital Holdings V Limited"
+
+
+def test_table_group_chunk_contains_multiple_rows(tmp_path):
+    chunker = Chunker()
+    parsed = ParsedDocument(
+        document_id="doc-group",
         source_file="table.pdf",
         pdf_type="text",
         parser_name="mineru",
@@ -78,19 +103,36 @@ def test_chunker_marks_space_aligned_table_blocks(tmp_path):
         pages=[
             ParsedPage(
                 page_no=1,
-                text="项目  参数  数值\n电压  输入  220V\n电流  额定  10A",
+                text="Item  Price  Stock\nApple  5 yuan  100\nBanana  3 yuan  200\nOrange  4 yuan  150\nPear  6 yuan  120",
             )
         ],
     )
 
     chunks = chunker.chunk_document(parsed, tmp_path)
+    group_chunks = [chunk for chunk in chunks if chunk.get("table_layer") == "table_group"]
 
-    assert len(chunks) == 1
-    assert chunks[0]["is_table"] is True
-    assert "电压 | 输入 | 220V" in chunks[0]["content"]
+    assert group_chunks
+    assert any("Item：Apple" in chunk["content"] and "Item：Banana" in chunk["content"] for chunk in group_chunks)
 
 
-def test_chunker_does_not_misclassify_normal_paragraph(tmp_path):
+def test_table_chunks_share_same_table_id(tmp_path):
+    chunker = Chunker()
+    parsed = ParsedDocument(
+        document_id="doc-table-id",
+        source_file="table.pdf",
+        pdf_type="text",
+        parser_name="mineru",
+        markdown="",
+        pages=[ParsedPage(page_no=1, text="Item  Price\nApple  5 yuan\nBanana  3 yuan")],
+    )
+
+    chunks = chunker.chunk_document(parsed, tmp_path)
+    table_ids = {chunk["table_id"] for chunk in chunks if chunk.get("is_table")}
+
+    assert len(table_ids) == 1
+
+
+def test_chunker_keeps_text_chunk_logic_for_non_table_blocks(tmp_path):
     chunker = Chunker()
     parsed = ParsedDocument(
         document_id="doc-plain",
@@ -101,7 +143,7 @@ def test_chunker_does_not_misclassify_normal_paragraph(tmp_path):
         pages=[
             ParsedPage(
                 page_no=1,
-                text="本章主要介绍设备安装流程。安装前需要检查电源、电缆和接地情况。\n\n如果发现异常，应立即停止操作。",
+                text="This section explains the installation procedure. Check power, cable and grounding before use.",
             )
         ],
     )
@@ -109,4 +151,4 @@ def test_chunker_does_not_misclassify_normal_paragraph(tmp_path):
     chunks = chunker.chunk_document(parsed, tmp_path)
 
     assert chunks[0]["is_table"] is False
-    assert not chunks[0]["content"].startswith("表格内容：")
+    assert chunks[0].get("table_layer") is None

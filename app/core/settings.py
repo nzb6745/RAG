@@ -54,7 +54,7 @@ def get_settings() -> Settings:
         data_dir=os.getenv("RAG_B_DATA_DIR", "data"),
         max_chunk_size=int(os.getenv("RAG_B_MAX_CHUNK_SIZE", "800")),
         min_chunk_size=int(os.getenv("RAG_B_MIN_CHUNK_SIZE", "200")),
-        top_k=int(os.getenv("RAG_B_TOP_K", "3")),
+        top_k=int(os.getenv("RAG_B_TOP_K", "6")),
         use_mineru=_to_bool(os.getenv("RAG_B_USE_MINERU"), True),
         vector_backend=os.getenv("RAG_B_VECTOR_BACKEND", "milvus").strip().lower(),
         allow_local_fallback=_to_bool(os.getenv("RAG_B_ALLOW_LOCAL_FALLBACK"), True),
