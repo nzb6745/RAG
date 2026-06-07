@@ -194,3 +194,123 @@ def test_query_service_promotes_text_row_as_primary_citation():
     assert response.primary_citation.chunk_id == "chunk-text-row"
     assert response.citations[0].chunk_id == "chunk-text-row"
     assert response.citations[0].is_primary is True
+
+
+def test_query_service_returns_full_citation_quote_without_truncation():
+    long_content = "证据片段" * 80
+    store = LocalVectorStore(requested_backend="local")
+    store.upsert_document(
+        "doc-long-quote",
+        [
+            {
+                "chunk_id": "chunk-long-quote",
+                "document_id": "doc-long-quote",
+                "content": long_content,
+                "page_no": 5,
+                "source_file": "demo.pdf",
+                "section_title": "Page 5",
+                "block_type": "text_row",
+                "is_table": False,
+            }
+        ],
+    )
+    service = QueryService()
+    service.generator.llm_client = StubLlmClient("Answer based on the full evidence.")
+
+    response = service.ask(
+        QueryRequest(
+            document_id="doc-long-quote",
+            question="这个证据片段讲了什么？",
+            top_k=1,
+        )
+    )
+
+    assert response.primary_citation is not None
+    assert response.primary_citation.quote == long_content
+    assert len(response.primary_citation.quote) > 200
+
+
+def test_query_service_prefers_structured_table_row_for_total_amount_question():
+    store = LocalVectorStore(requested_backend="local")
+    store.upsert_document(
+        "doc-fin-total",
+        [
+            {
+                "chunk_id": "chunk-plain-total",
+                "document_id": "doc-fin-total",
+                "content": "金融负债合计 702,404,052,502.15 446,766,816,644.37 115,853,110,725.15 110,617,847,487.76 30,787,919,598.90 18,950,593,301.44 1,425,380,340,259.77",
+                "page_no": 5,
+                "source_file": "demo.pdf",
+                "section_title": "Page 5",
+                "block_type": "text",
+                "is_table": False,
+            },
+            {
+                "chunk_id": "chunk-table-row-total",
+                "document_id": "doc-fin-total",
+                "content": "[source=pdf] [type=table_row] 项目：金融负债合计，子项目：-，即期偿还：702,404,052,502.15，3个月内：446,766,816,644.37，3个月至1年：115,853,110,725.15，1至5年：110,617,847,487.76，5年以上：30,787,919,598.90，无期限：18,950,593,301.44，合计：1,425,380,340,259.77。",
+                "page_no": 5,
+                "source_file": "demo.pdf",
+                "section_title": "Page 5",
+                "block_type": "table_row",
+                "is_table": True,
+            },
+        ],
+    )
+    service = QueryService()
+    service.generator.llm_client = StubLlmClient("依据表格内容，金融负债合计为 1,425,380,340,259.77。")
+
+    response = service.ask(
+        QueryRequest(
+            document_id="doc-fin-total",
+            question="金融负债合计是多少？",
+            top_k=2,
+        )
+    )
+
+    assert response.primary_citation is not None
+    assert response.primary_citation.chunk_id == "chunk-table-row-total"
+    assert response.citations[0].chunk_id == "chunk-table-row-total"
+
+
+def test_query_service_prefers_structured_table_row_for_short_term_borrowing_question():
+    store = LocalVectorStore(requested_backend="local")
+    store.upsert_document(
+        "doc-short-term",
+        [
+            {
+                "chunk_id": "chunk-plain-short-term",
+                "document_id": "doc-short-term",
+                "content": "非衍生金融负债：短期借款 390,209,470.57 25,784,019,804.81 1,083,362,114.64 27,257,591,390.02",
+                "page_no": 5,
+                "source_file": "demo.pdf",
+                "section_title": "Page 5",
+                "block_type": "text",
+                "is_table": False,
+            },
+            {
+                "chunk_id": "chunk-table-row-short-term",
+                "document_id": "doc-short-term",
+                "content": "[source=pdf] [type=table_row] 项目：短期借款，子项目：-，即期偿还：390,209,470.57，3个月内：25,784,019,804.81，3个月至1年：1,083,362,114.64，合计：27,257,591,390.02。",
+                "page_no": 5,
+                "source_file": "demo.pdf",
+                "section_title": "Page 5",
+                "block_type": "table_row",
+                "is_table": True,
+            },
+        ],
+    )
+    service = QueryService()
+    service.generator.llm_client = StubLlmClient("依据表格内容，短期借款这一行包括即期偿还、3个月内、3个月至1年和合计金额。")
+
+    response = service.ask(
+        QueryRequest(
+            document_id="doc-short-term",
+            question="非衍生金融负债：短期借款是多少？",
+            top_k=2,
+        )
+    )
+
+    assert response.primary_citation is not None
+    assert response.primary_citation.chunk_id == "chunk-table-row-short-term"
+    assert response.citations[0].chunk_id == "chunk-table-row-short-term"

@@ -143,6 +143,8 @@ class MilvusVectorStore:
         question_looks_like_table = any(keyword in question for keyword in ["表", "合计", "金额", "数值", "余额", "多少"])
         question_looks_like_amount = self._question_looks_like_amount_request(question)
         target_entity = self._extract_query_entity(question)
+        focus_terms = self._extract_focus_terms(question)
+        requested_columns = self._extract_requested_columns(question)
         page_anchor = self._extract_page_anchor(question)
 
         hits = []
@@ -163,6 +165,13 @@ class MilvusVectorStore:
             numeric_penalty = -0.12 if question_looks_like_table and not has_numeric_value else 0.0
             table_bonus = 0.1 if question_looks_like_table and bool(row.get("is_table", False)) else 0.0
             text_row_bonus = 0.5 if row.get("block_type") == "text_row" or "[type=text_row]" in content else 0.0
+            structured_table_bonus = self._structured_table_bonus(
+                row.get("block_type", ""),
+                question_looks_like_amount,
+                requested_columns,
+                content,
+            )
+            focus_bonus = self._focus_term_bonus(focus_terms, content)
             entity_bonus = 0.0
             entity_penalty = 0.0
             if target_entity and target_entity in content:
@@ -186,6 +195,8 @@ class MilvusVectorStore:
                 + numeric_penalty
                 + table_bonus
                 + text_row_bonus
+                + structured_table_bonus
+                + focus_bonus
                 + entity_bonus
                 + entity_penalty
                 + sparse_amount_penalty
@@ -322,3 +333,96 @@ class MilvusVectorStore:
 
     def _count_numeric_tokens(self, content: str) -> int:
         return len(re.findall(r"\(?-?\d[\d,]*(?:\.\d+)?\)?", content))
+
+    def _extract_focus_terms(self, question: str) -> list[str]:
+        normalized = (
+            question.replace("？", "")
+            .replace("?", "")
+            .replace("。", "")
+            .replace("，", "")
+            .strip()
+        )
+        terms: list[str] = []
+
+        for suffix in ["是多少", "为多少", "有多少", "是什么"]:
+            if normalized.endswith(suffix):
+                focus = normalized[: -len(suffix)].strip(" ：:")
+                if focus:
+                    terms.append(focus)
+
+        for delimiter in ["：", ":"]:
+            if delimiter in normalized:
+                tail = self._strip_question_suffix(normalized.split(delimiter)[-1].strip())
+                if len(tail) >= 2:
+                    terms.append(tail)
+
+        for marker in ["中的", "中", "里", "内", "项下"]:
+            if marker in normalized:
+                tail = self._strip_question_suffix(normalized.split(marker)[-1].strip(" ，,：:"))
+                if len(tail) >= 2:
+                    terms.append(tail)
+
+        entity = self._extract_query_entity(question)
+        if entity:
+            terms.append(entity)
+
+        unique_terms: list[str] = []
+        for term in sorted(terms, key=len, reverse=True):
+            if term and term not in unique_terms:
+                unique_terms.append(term)
+        return unique_terms
+
+    def _extract_requested_columns(self, question: str) -> list[str]:
+        column_names = [
+            "即期偿还",
+            "3个月内",
+            "3个月至1年",
+            "1至5年",
+            "5年以上",
+            "无期限",
+            "合计",
+            "本期增加",
+            "本期减少",
+            "本年增加",
+            "本年减少",
+            "2024年12月31日",
+            "2025年6月30日",
+            "2024年1月1日",
+        ]
+        return [column for column in column_names if column in question]
+
+    def _focus_term_bonus(self, focus_terms: list[str], content: str) -> float:
+        matched_terms = [term for term in focus_terms if term and term in content]
+        if not matched_terms:
+            return 0.0
+        return min(1.7, max(len(term) for term in matched_terms) * 0.08)
+
+    def _structured_table_bonus(
+        self,
+        block_type: str,
+        amount_question: bool,
+        requested_columns: list[str],
+        content: str,
+    ) -> float:
+        if not amount_question:
+            return 0.0
+
+        bonus = {
+            "table_row": 0.9,
+            "text_row": 0.45,
+            "table_group": 0.3,
+            "table_summary": 0.12,
+        }.get(block_type, 0.0)
+
+        if requested_columns and block_type == "table_row":
+            matched_columns = sum(1 for column in requested_columns if f"{column}：" in content or f"{column}:" in content)
+            bonus += matched_columns * 0.2
+
+        return bonus
+
+    def _strip_question_suffix(self, text: str) -> str:
+        stripped = text.strip()
+        for suffix in ["是多少", "为多少", "有多少", "是什么", "多少"]:
+            if stripped.endswith(suffix):
+                return stripped[: -len(suffix)].strip(" ：:")
+        return stripped

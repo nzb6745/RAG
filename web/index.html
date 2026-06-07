@@ -217,6 +217,22 @@
       line-height: 1.7;
     }
 
+    .toggleButton {
+      margin-top: 12px;
+      padding: 0;
+      border: none;
+      background: transparent;
+      color: var(--accent);
+      font: inherit;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .toggleButton:hover {
+      transform: none;
+      opacity: 0.86;
+    }
+
     .sectionLabel {
       margin-top: 14px;
       margin-bottom: 8px;
@@ -268,6 +284,7 @@
     const citations = document.getElementById("citations");
     const primaryEvidenceSection = document.getElementById("primaryEvidenceSection");
     const documentIdInput = document.getElementById("documentId");
+    const EVIDENCE_PREVIEW_LIMIT = 500;
 
     let uploadPollTimer = null;
 
@@ -337,7 +354,7 @@
       });
     }
 
-    function buildCitationCard(item, title) {
+    function buildCitationCard(item, title, expandedByDefault = false) {
       const card = document.createElement("div");
       card.className = title === "主证据" ? "primaryEvidence" : "citation";
 
@@ -361,11 +378,29 @@
 
       const quote = document.createElement("div");
       quote.className = "citationQuote";
-      quote.textContent = item.quote;
+      const fullText = item.quote || "";
+      const canToggle = fullText.length > EVIDENCE_PREVIEW_LIMIT;
+      const previewText = canToggle ? `${fullText.slice(0, EVIDENCE_PREVIEW_LIMIT)}...` : fullText;
+      let isExpanded = expandedByDefault || !canToggle;
+      quote.textContent = isExpanded ? fullText : previewText;
 
       card.appendChild(header);
       card.appendChild(meta);
       card.appendChild(quote);
+
+      if (canToggle) {
+        const toggleButton = document.createElement("button");
+        toggleButton.type = "button";
+        toggleButton.className = "toggleButton";
+        toggleButton.textContent = isExpanded ? "收起全文" : "展开全文";
+        toggleButton.addEventListener("click", () => {
+          isExpanded = !isExpanded;
+          quote.textContent = isExpanded ? fullText : previewText;
+          toggleButton.textContent = isExpanded ? "收起全文" : "展开全文";
+        });
+        card.appendChild(toggleButton);
+      }
+
       return card;
     }
 
@@ -381,7 +416,7 @@
         label.className = "sectionLabel";
         label.textContent = "主证据";
         primaryEvidenceSection.appendChild(label);
-        primaryEvidenceSection.appendChild(buildCitationCard(primary, "主证据"));
+        primaryEvidenceSection.appendChild(buildCitationCard(primary, "主证据", true));
       }
 
       const secondary = allCitations.filter((item, index) => {
@@ -404,7 +439,7 @@
         citations.appendChild(label);
 
         secondary.forEach((item, index) => {
-          citations.appendChild(buildCitationCard(item, `补充证据 ${index + 1}`));
+          citations.appendChild(buildCitationCard(item, `补充证据 ${index + 1}`, false));
         });
       }
     }
