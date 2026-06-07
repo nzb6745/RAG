@@ -142,6 +142,8 @@ class MilvusVectorStore:
         question_tokens = self._tokenize(question)
         question_looks_like_table = any(keyword in question for keyword in ["表", "合计", "金额", "数值", "余额", "多少"])
         question_looks_like_amount = self._question_looks_like_amount_request(question)
+        question_looks_like_title = self._looks_like_title_question(question)
+        question_looks_like_explanation = self._looks_like_explanation_question(question)
         target_entity = self._extract_query_entity(question)
         focus_terms = self._extract_focus_terms(question)
         requested_columns = self._extract_requested_columns(question)
@@ -155,7 +157,12 @@ class MilvusVectorStore:
                 continue
 
             overlap = len(set(question_tokens) & set(content_tokens))
-            if overlap == 0 and question.strip() not in content:
+            if (
+                overlap == 0
+                and question.strip() not in content
+                and not (question_looks_like_title and self._looks_like_title_content(content))
+                and not (question_looks_like_explanation and self._looks_like_explanation_content(content))
+            ):
                 continue
 
             density = overlap / math.sqrt(len(set(content_tokens)) + 1)
@@ -188,6 +195,17 @@ class MilvusVectorStore:
                 page_bonus += 2.2
             if page_anchor and self._looks_like_title_question(question) and self._looks_like_title_content(content):
                 page_bonus += 0.5
+            title_bonus = 0.0
+            if question_looks_like_title and self._looks_like_title_content(content):
+                title_bonus += 2.4
+                if row.get("block_type", "") == "text":
+                    title_bonus += 0.4
+            explanation_bonus = 0.0
+            if question_looks_like_explanation and self._looks_like_explanation_content(content):
+                explanation_bonus += 2.2
+            focus_line_bonus = 0.0
+            if self._content_has_focus_line(content, focus_terms):
+                focus_line_bonus += 0.8
             score = round(
                 density
                 + substring_bonus
@@ -201,6 +219,13 @@ class MilvusVectorStore:
                 + entity_penalty
                 + sparse_amount_penalty
                 + page_bonus,
+                4,
+            )
+            score = round(
+                score
+                + title_bonus
+                + explanation_bonus
+                + focus_line_bonus,
                 4,
             )
             hits.append(self._build_hit(row, score, "keyword"))
@@ -311,8 +336,14 @@ class MilvusVectorStore:
     def _looks_like_title_question(self, question: str) -> bool:
         return "标题" in question or "项目标题" in question
 
+    def _looks_like_explanation_question(self, question: str) -> bool:
+        return any(keyword in question for keyword in ["时间维度", "按什么", "如何分析", "怎么分析"])
+
     def _looks_like_title_content(self, content: str) -> bool:
-        return bool(re.search(r"(^|\n)\d+\s*[^\d\s][^\n|]{1,20}", content))
+        return bool(re.search(r"(^|\n)([1-9]\d{0,2})\s+[^\d\s][^\n|]{1,20}", content))
+
+    def _looks_like_explanation_content(self, content: str) -> bool:
+        return any(keyword in content for keyword in ["按到期日分析", "到期日分析", "未经折现的合同现金流量"])
 
     def _question_looks_like_amount_request(self, question: str) -> bool:
         keywords = ["账面价值", "本期增加", "本期减少", "本年增加", "本年减少", "金额", "余额", "多少"]
@@ -325,7 +356,8 @@ class MilvusVectorStore:
                 entity = normalized.split(marker, 1)[0].strip(" ，,。?")
                 if len(entity) >= 2:
                     return entity
-        if "的" in normalized:
+        row_question = any(keyword in normalized for keyword in ["账面价值", "本期增加", "本期减少", "本年增加", "本年减少", "减值准备"])
+        if row_question and "的" in normalized:
             entity = normalized.split("的", 1)[0].strip(" ，,。?")
             if len(entity) >= 2 and not entity.startswith("第"):
                 return entity
@@ -366,11 +398,28 @@ class MilvusVectorStore:
         if entity:
             terms.append(entity)
 
+        if self._looks_like_explanation_question(question):
+            terms.extend(["按到期日分析", "到期日分析", "到期日"])
+
+        expanded_terms: list[str] = []
+        for term in terms:
+            expanded_terms.append(term)
+            if term.endswith("合计") and len(term) > 2:
+                expanded_terms.append(term[:-2].strip())
+
         unique_terms: list[str] = []
-        for term in sorted(terms, key=len, reverse=True):
+        for term in sorted(expanded_terms, key=len, reverse=True):
             if term and term not in unique_terms:
                 unique_terms.append(term)
         return unique_terms
+
+    def _content_has_focus_line(self, content: str, focus_terms: list[str]) -> bool:
+        for term in focus_terms:
+            if not term:
+                continue
+            if re.search(rf"(^|\n)\s*{re.escape(term)}", content):
+                return True
+        return False
 
     def _extract_requested_columns(self, question: str) -> list[str]:
         column_names = [
