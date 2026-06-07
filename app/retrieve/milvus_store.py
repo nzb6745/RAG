@@ -1,0 +1,258 @@
+﻿import math
+import re
+
+try:
+    from pymilvus import DataType, MilvusClient
+except ImportError:  # pragma: no cover - 依赖可选
+    DataType = None
+    MilvusClient = None
+
+from app.core.settings import get_settings
+from app.retrieve.embedder import get_embedder
+
+
+class MilvusVectorStore:
+    """Milvus 主检索后端。"""
+
+    backend_name = "milvus"
+    vector_field_name = "embedding"
+    primary_field_name = "chunk_id"
+    output_fields = [
+        "chunk_id",
+        "document_id",
+        "content",
+        "page_no",
+        "source_file",
+        "section_title",
+        "block_id",
+        "block_type",
+        "is_table",
+    ]
+
+    def __init__(self) -> None:
+        settings = get_settings()
+        if MilvusClient is None or DataType is None:
+            raise RuntimeError("未安装 pymilvus，无法启用 Milvus 后端。")
+
+        self.settings = settings
+        self.embedder = get_embedder()
+        self.backend_metadata = {
+            "requested_backend": self.backend_name,
+            "effective_backend": self.backend_name,
+            "fallback_used": False,
+            "milvus_uri": settings.milvus_uri,
+            "milvus_db_name": settings.milvus_db_name,
+            "milvus_collection": settings.milvus_collection,
+            "embedding_model": self.embedder.model_name,
+        }
+        self._client = MilvusClient(
+            uri=settings.milvus_uri,
+            token=settings.milvus_token or None,
+            db_name=settings.milvus_db_name,
+        )
+        self._ensure_collection()
+
+    def upsert_document(self, document_id: str, chunks: list[dict]) -> None:
+        """写入文档切片到 Milvus。"""
+        self._ensure_collection()
+        if not chunks:
+            return
+
+        self._client.delete(
+            collection_name=self.settings.milvus_collection,
+            filter=f'document_id == "{document_id}"',
+        )
+
+        embeddings = self.embedder.encode_documents([chunk["content"] for chunk in chunks])
+        rows = []
+        for chunk, embedding in zip(chunks, embeddings):
+            rows.append(
+                {
+                    "chunk_id": chunk["chunk_id"],
+                    "document_id": chunk["document_id"],
+                    "content": chunk["content"],
+                    "page_no": int(chunk["page_no"]),
+                    "source_file": chunk["source_file"],
+                    "section_title": chunk["section_title"],
+                    "block_id": chunk.get("block_id", ""),
+                    "block_type": chunk.get("block_type", ""),
+                    "is_table": bool(chunk.get("is_table", False)),
+                    self.vector_field_name: embedding,
+                }
+            )
+
+        self._client.insert(self.settings.milvus_collection, rows)
+        self._client.flush(self.settings.milvus_collection)
+
+    def search(self, document_id: str, question: str, top_k: int) -> list[dict]:
+        """执行 Milvus 向量检索，并用关键词召回补稳候选。"""
+        self._ensure_collection()
+        candidate_limit = max(top_k, 6)
+        vector_hits = self._vector_search(document_id, question, candidate_limit)
+        keyword_hits = self._keyword_search(document_id, question, candidate_limit)
+        merged_hits = self._merge_hits(vector_hits, keyword_hits)
+        merged_hits.sort(key=lambda item: item["score"], reverse=True)
+        return merged_hits[:top_k]
+
+    def _vector_search(self, document_id: str, question: str, limit: int) -> list[dict]:
+        query_vector = self.embedder.encode_query(question)
+        results = self._client.search(
+            collection_name=self.settings.milvus_collection,
+            data=[query_vector],
+            filter=f'document_id == "{document_id}"',
+            limit=limit,
+            anns_field=self.vector_field_name,
+            search_params={"metric_type": "COSINE", "params": {"nprobe": 10}},
+            output_fields=self.output_fields,
+        )
+
+        hits: list[dict] = []
+        for item in results[0] if results else []:
+            entity = item.get("entity", {})
+            hits.append(self._build_hit(entity, float(item.get("distance", 0.0)), "vector"))
+        return hits
+
+    def _keyword_search(self, document_id: str, question: str, limit: int) -> list[dict]:
+        rows = self._client.query(
+            collection_name=self.settings.milvus_collection,
+            filter=f'document_id == "{document_id}"',
+            output_fields=self.output_fields,
+            limit=256,
+        )
+        question_tokens = self._tokenize(question)
+        question_looks_like_table = any(keyword in question for keyword in ["表", "合计", "金额", "数值", "余额", "多少"])
+        page_anchor = self._extract_page_anchor(question)
+
+        hits = []
+        for row in rows:
+            content = row.get("content", "")
+            content_tokens = self._tokenize(content)
+            if not question_tokens or not content_tokens:
+                continue
+
+            overlap = len(set(question_tokens) & set(content_tokens))
+            if overlap == 0 and question.strip() not in content:
+                continue
+
+            density = overlap / math.sqrt(len(set(content_tokens)) + 1)
+            substring_bonus = 0.35 if question.strip() and question.strip() in content else 0.0
+            has_numeric_value = bool(re.search(r"\d", content))
+            numeric_bonus = 0.18 if question_looks_like_table and has_numeric_value else 0.0
+            numeric_penalty = -0.12 if question_looks_like_table and not has_numeric_value else 0.0
+            table_bonus = 0.1 if question_looks_like_table and bool(row.get("is_table", False)) else 0.0
+            page_bonus = 0.0
+            if page_anchor and self._content_matches_page_anchor(content, page_anchor):
+                page_bonus += 2.2
+            if page_anchor and self._looks_like_title_question(question) and self._looks_like_title_content(content):
+                page_bonus += 0.5
+            score = round(density + substring_bonus + numeric_bonus + numeric_penalty + table_bonus + page_bonus, 4)
+            hits.append(self._build_hit(row, score, "keyword"))
+
+        hits.sort(key=lambda item: item["score"], reverse=True)
+        return hits[:limit]
+
+    def _merge_hits(self, vector_hits: list[dict], keyword_hits: list[dict]) -> list[dict]:
+        merged: dict[str, dict] = {}
+
+        for hit in vector_hits:
+            merged[hit["chunk_id"]] = {
+                **hit,
+                "vector_score": hit["score"],
+                "keyword_score": 0.0,
+                "retrieval_sources": ["vector"],
+            }
+
+        for hit in keyword_hits:
+            existing = merged.get(hit["chunk_id"])
+            if existing is None:
+                merged[hit["chunk_id"]] = {
+                    **hit,
+                    "vector_score": 0.0,
+                    "keyword_score": hit["score"],
+                    "retrieval_sources": ["keyword"],
+                }
+                continue
+
+            existing["keyword_score"] = max(existing.get("keyword_score", 0.0), hit["score"])
+            existing["retrieval_sources"] = sorted(set(existing.get("retrieval_sources", [])) | {"keyword"})
+
+        for item in merged.values():
+            fusion_bonus = 0.12 if len(item.get("retrieval_sources", [])) > 1 else 0.0
+            item["score"] = round(item.get("vector_score", 0.0) + item.get("keyword_score", 0.0) + fusion_bonus, 4)
+
+        return list(merged.values())
+
+    def _build_hit(self, entity: dict, score: float, source: str) -> dict:
+        return {
+            "chunk_id": entity.get("chunk_id"),
+            "document_id": entity.get("document_id"),
+            "content": entity.get("content", ""),
+            "page_no": int(entity.get("page_no", 0)),
+            "source_file": entity.get("source_file", ""),
+            "section_title": entity.get("section_title", ""),
+            "block_id": entity.get("block_id", ""),
+            "block_type": entity.get("block_type", ""),
+            "is_table": bool(entity.get("is_table", False)),
+            "score": float(score),
+            "retrieval_source": source,
+        }
+
+    def _tokenize(self, text: str) -> list[str]:
+        lowered = text.lower()
+        words = re.findall(r"[a-z0-9_]+", lowered)
+        cjk_chars = [char for char in lowered if "\u4e00" <= char <= "\u9fff"]
+        bigrams = [f"{cjk_chars[index]}{cjk_chars[index + 1]}" for index in range(len(cjk_chars) - 1)]
+        return words + cjk_chars + bigrams
+
+    def _ensure_collection(self) -> None:
+        if self._client.has_collection(self.settings.milvus_collection):
+            return
+
+        schema = self._client.create_schema(auto_id=False, enable_dynamic_field=False)
+        schema.add_field(
+            field_name=self.primary_field_name,
+            datatype=DataType.VARCHAR,
+            is_primary=True,
+            max_length=128,
+        )
+        schema.add_field(field_name="document_id", datatype=DataType.VARCHAR, max_length=128)
+        schema.add_field(field_name="content", datatype=DataType.VARCHAR, max_length=65535)
+        schema.add_field(field_name="page_no", datatype=DataType.INT64)
+        schema.add_field(field_name="source_file", datatype=DataType.VARCHAR, max_length=512)
+        schema.add_field(field_name="section_title", datatype=DataType.VARCHAR, max_length=512)
+        schema.add_field(field_name="block_id", datatype=DataType.VARCHAR, max_length=128)
+        schema.add_field(field_name="block_type", datatype=DataType.VARCHAR, max_length=32)
+        schema.add_field(field_name="is_table", datatype=DataType.BOOL)
+        schema.add_field(
+            field_name=self.vector_field_name,
+            datatype=DataType.FLOAT_VECTOR,
+            dim=self.embedder.dimension,
+        )
+
+        index_params = self._client.prepare_index_params()
+        index_params.add_index(
+            field_name=self.vector_field_name,
+            index_type="AUTOINDEX",
+            metric_type="COSINE",
+        )
+
+        self._client.create_collection(
+            collection_name=self.settings.milvus_collection,
+            schema=schema,
+            index_params=index_params,
+        )
+        self._client.load_collection(self.settings.milvus_collection)
+
+    def _extract_page_anchor(self, question: str) -> str:
+        match = re.search(r"第\s*(\d+)\s*页", question)
+        return match.group(1) if match else ""
+
+    def _content_matches_page_anchor(self, content: str, page_anchor: str) -> bool:
+        compact = re.sub(r"\s+", "", content)
+        return f"第{page_anchor}页" in compact
+
+    def _looks_like_title_question(self, question: str) -> bool:
+        return "标题" in question or "项目标题" in question
+
+    def _looks_like_title_content(self, content: str) -> bool:
+        return bool(re.search(r"(^|\n)\d+\s*[^\d\s][^\n|]{1,20}", content))

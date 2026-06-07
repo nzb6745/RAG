@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>RAG_B</title>
+  <style>
+    :root {
+      --bg: #f4efe6;
+      --panel: rgba(255, 252, 246, 0.92);
+      --ink: #1f2a2e;
+      --muted: #6d716e;
+      --accent: #b6542d;
+      --line: rgba(31, 42, 46, 0.12);
+      --shadow: 0 24px 60px rgba(48, 40, 28, 0.12);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at top left, rgba(182, 84, 45, 0.18), transparent 32%),
+        radial-gradient(circle at bottom right, rgba(76, 120, 94, 0.18), transparent 30%),
+        linear-gradient(135deg, #efe6d6 0%, #f8f4ec 48%, #ece5d7 100%);
+      padding: 32px 16px;
+    }
+
+    .container {
+      max-width: 1080px;
+      margin: 0 auto;
+    }
+
+    .hero {
+      margin-bottom: 20px;
+    }
+
+    .hero h1 {
+      margin: 0 0 8px;
+      font-size: clamp(32px, 5vw, 56px);
+      letter-spacing: 0.04em;
+    }
+
+    .hero p {
+      margin: 0;
+      color: var(--muted);
+      max-width: 720px;
+      line-height: 1.7;
+    }
+
+    .grid {
+      display: grid;
+      gap: 20px;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    }
+
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 24px;
+      padding: 24px;
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(14px);
+    }
+
+    .panel h2 {
+      margin-top: 0;
+      font-size: 22px;
+    }
+
+    label {
+      display: block;
+      margin-bottom: 8px;
+      font-weight: 600;
+    }
+
+    input[type="file"],
+    textarea,
+    input[type="text"] {
+      width: 100%;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 12px 14px;
+      font: inherit;
+      background: rgba(255, 255, 255, 0.76);
+    }
+
+    textarea {
+      min-height: 120px;
+      resize: vertical;
+    }
+
+    button {
+      margin-top: 14px;
+      border: none;
+      border-radius: 999px;
+      background: var(--accent);
+      color: #fff;
+      padding: 12px 20px;
+      font: inherit;
+      cursor: pointer;
+      transition: transform 0.18s ease, opacity 0.18s ease;
+    }
+
+    button:hover {
+      transform: translateY(-1px);
+      opacity: 0.94;
+    }
+
+    .result {
+      white-space: pre-wrap;
+      line-height: 1.75;
+      color: var(--ink);
+    }
+
+    .muted {
+      color: var(--muted);
+    }
+
+    .citations {
+      margin-top: 14px;
+      display: grid;
+      gap: 12px;
+    }
+
+    .citation {
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 14px;
+      background: rgba(255, 255, 255, 0.62);
+    }
+
+    .status {
+      margin-top: 12px;
+      color: var(--muted);
+      min-height: 24px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <section class="hero">
+      <h1>RAG_B</h1>
+      <p>这个版本先聚焦单文档 PDF 问答最小闭环：上传、解析、切片、检索、回答、自检。页面会展示引用页码与证据片段，便于演示与排查。</p>
+    </section>
+
+    <section class="grid">
+      <div class="panel">
+        <h2>1. 上传文档</h2>
+        <label for="pdfFile">选择 PDF</label>
+        <input id="pdfFile" type="file" accept=".pdf">
+        <button id="uploadButton" type="button">上传并建立索引</button>
+        <div id="uploadStatus" class="status"></div>
+        <div id="uploadResult" class="result muted"></div>
+      </div>
+
+      <div class="panel">
+        <h2>2. 文档问答</h2>
+        <label for="documentId">文档 ID</label>
+        <input id="documentId" type="text" placeholder="上传成功后会自动填入">
+        <label for="question" style="margin-top: 14px;">问题</label>
+        <textarea id="question" placeholder="例如：这份文档主要介绍了什么？"></textarea>
+        <button id="askButton" type="button">开始提问</button>
+        <div id="queryStatus" class="status"></div>
+        <div id="answer" class="result"></div>
+        <div id="citations" class="citations"></div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const uploadButton = document.getElementById("uploadButton");
+    const askButton = document.getElementById("askButton");
+    const uploadStatus = document.getElementById("uploadStatus");
+    const uploadResult = document.getElementById("uploadResult");
+    const queryStatus = document.getElementById("queryStatus");
+    const answer = document.getElementById("answer");
+    const citations = document.getElementById("citations");
+    const documentIdInput = document.getElementById("documentId");
+
+    uploadButton.addEventListener("click", async () => {
+      const fileInput = document.getElementById("pdfFile");
+      const file = fileInput.files[0];
+      if (!file) {
+        uploadStatus.textContent = "请先选择一个 PDF 文件。";
+        return;
+      }
+
+      uploadStatus.textContent = "正在上传并解析文档...";
+      uploadResult.textContent = "";
+
+      const formData = new FormData();
+      formData.append("file", file);
+
+      try {
+        const response = await fetch("/api/import/upload", {
+          method: "POST",
+          body: formData
+        });
+        const result = await response.json();
+        if (!response.ok) {
+          throw new Error(result.detail || "上传失败");
+        }
+
+        documentIdInput.value = result.document_id;
+        uploadStatus.textContent = "文档处理完成。";
+        uploadResult.textContent = JSON.stringify(result, null, 2);
+      } catch (error) {
+        uploadStatus.textContent = `上传失败：${error.message}`;
+      }
+    });
+
+    askButton.addEventListener("click", async () => {
+      const documentId = documentIdInput.value.trim();
+      const question = document.getElementById("question").value.trim();
+
+      if (!documentId) {
+        queryStatus.textContent = "请先上传文档，或输入有效的文档 ID。";
+        return;
+      }
+      if (!question) {
+        queryStatus.textContent = "请输入问题。";
+        return;
+      }
+
+      queryStatus.textContent = "正在检索并生成回答...";
+      answer.textContent = "";
+      citations.innerHTML = "";
+
+      try {
+        const response = await fetch("/api/query/ask", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            document_id: documentId,
+            question
+          })
+        });
+        const result = await response.json();
+        if (!response.ok) {
+          throw new Error(result.detail || "查询失败");
+        }
+
+        queryStatus.textContent = `完成，置信度：${result.confidence}`;
+        answer.textContent = `${result.answer}\n\n需要人工复核：${result.needs_human_check ? "是" : "否"}${result.refusal_reason ? `\n拒答原因：${result.refusal_reason}` : ""}`;
+        result.citations.forEach((item) => {
+          const div = document.createElement("div");
+          div.className = "citation";
+          div.textContent = `页码：${item.page_no}\n分数：${item.score}\n片段：${item.quote}`;
+          citations.appendChild(div);
+        });
+      } catch (error) {
+        queryStatus.textContent = `查询失败：${error.message}`;
+      }
+    });
+  </script>
+</body>
+</html>

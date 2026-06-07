@@ -1,0 +1,42 @@
+[
+  {
+    "question_id": "q1_period",
+    "question": "中信证券股份有限公司这份报表对应什么期间？",
+    "expected_answer_hint": "2025年1月1日至6月30日止期间",
+    "expected_page_no": 3,
+    "expected_refusal": false,
+    "is_table_question": false
+  },
+  {
+    "question_id": "q2_title",
+    "question": "第90页的项目标题是什么？",
+    "expected_answer_hint": "41 其他综合收益",
+    "expected_page_no": 3,
+    "expected_refusal": false,
+    "is_table_question": false
+  },
+  {
+    "question_id": "q3_table_total",
+    "question": "金融负债合计是多少？",
+    "expected_answer_hint": "1,425,380,340,259.77",
+    "expected_page_no": 5,
+    "expected_refusal": false,
+    "is_table_question": true
+  },
+  {
+    "question_id": "q4_table_contract",
+    "question": "以总额交割的衍生金融负债中，应付合约金额合计是多少？",
+    "expected_answer_hint": "368,466,119,626.12",
+    "expected_page_no": 5,
+    "expected_refusal": false,
+    "is_table_question": true
+  },
+  {
+    "question_id": "q5_refusal",
+    "question": "文档里有没有披露员工人数？",
+    "expected_answer_hint": "",
+    "expected_page_no": null,
+    "expected_refusal": true,
+    "is_table_question": false
+  }
+]

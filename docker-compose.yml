@@ -1,0 +1,118 @@
+services:
+  rag_b-etcd:
+    image: quay.io/coreos/etcd:v3.5.25
+    container_name: rag_b-etcd
+    environment:
+      ETCD_AUTO_COMPACTION_MODE: revision
+      ETCD_AUTO_COMPACTION_RETENTION: "1000"
+      ETCD_QUOTA_BACKEND_BYTES: "4294967296"
+      ETCD_SNAPSHOT_COUNT: "50000"
+    command: etcd -advertise-client-urls=http://rag_b-etcd:2379 -listen-client-urls=http://0.0.0.0:2379 --data-dir /etcd
+    volumes:
+      - rag_b-etcd-data:/etcd
+    healthcheck:
+      test: ["CMD", "etcdctl", "endpoint", "health"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    restart: always
+    networks:
+      rag_b-network:
+        aliases:
+          - etcd
+
+  rag_b-minio:
+    image: minio/minio:RELEASE.2024-12-18T13-15-44Z
+    container_name: rag_b-minio
+    command: minio server /minio_data --console-address ":9001"
+    environment:
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+    volumes:
+      - rag_b-minio-data:/minio_data
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    restart: always
+    networks:
+      rag_b-network:
+        aliases:
+          - minio
+
+  rag_b-milvus:
+    image: milvusdb/milvus:v2.5.5
+    container_name: rag_b-milvus
+    command: ["milvus", "run", "standalone"]
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      ETCD_ENDPOINTS: etcd:2379
+      MINIO_ADDRESS: minio:9000
+      MQ_TYPE: rocksmq
+    volumes:
+      - rag_b-milvus-data:/var/lib/milvus
+    ports:
+      - "19530:19530"
+      - "9091:9091"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 30s
+      start_period: 90s
+      timeout: 20s
+      retries: 3
+    restart: always
+    depends_on:
+      - rag_b-etcd
+      - rag_b-minio
+    networks:
+      rag_b-network:
+        aliases:
+          - milvus
+          - standalone
+
+  rag_b-attu:
+    image: zilliz/attu:v2.5.10
+    container_name: rag_b-attu
+    environment:
+      MILVUS_URL: milvus:19530
+      ATTU_LOG_LEVEL: info
+      SERVER_NAME: rag_b_attu
+      SERVER_PORT: "7000"
+    ports:
+      - "7000:7000"
+    restart: always
+    depends_on:
+      - rag_b-milvus
+    networks:
+      - rag_b-network
+
+  rag_b-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: rag_b-app
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      RAG_B_MILVUS_URI: http://milvus:19530
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      - rag_b-milvus
+    networks:
+      - rag_b-network
+
+volumes:
+  rag_b-etcd-data:
+  rag_b-minio-data:
+  rag_b-milvus-data:
+
+networks:
+  rag_b-network:

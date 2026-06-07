@@ -1,0 +1,23 @@
+.env
+
+# Python cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local temp directories
+.tmp/
+pytest-cache-files-*/
+
+# Runtime data
+data/index/
+data/tasks/
+data/test_tmp/
+data/uploads/
+data/parsed/
+data/mineru_smoke_test/
+
+# Eval artifacts
+data/eval/*.json
+!data/eval/sample_assignment_questions.json
+!data/eval/eval-ad00de65_result.json
